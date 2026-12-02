@@ -1,58 +1,102 @@
 package com.tecnm.merida.market.backend;
 
-import com.tecnm.merida.market.backend.domain.dto.LoginRequestDTO;
-import com.tecnm.merida.market.backend.domain.dto.LoginResponseDTO;
+import com.jayway.jsonpath.JsonPath;
+import com.tecnm.merida.market.backend.domain.Client;
+import com.tecnm.merida.market.backend.domain.repository.ClientRepository;
+import com.tecnm.merida.market.backend.domain.service.ClientService;
+import com.tecnm.merida.market.backend.domain.service.ProductService;
 import com.tecnm.merida.market.backend.web.controller.AuthController;
+import com.tecnm.merida.market.backend.web.controller.ProductController;
 import com.tecnm.merida.market.backend.web.security.JwtUtil;
+import com.tecnm.merida.market.backend.web.security.SecurityConfig;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.http.HttpStatus;
-import org.springframework.http.ResponseEntity;
+import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
+import org.springframework.context.annotation.Import;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.MediaType;
 import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.web.servlet.MockMvc;
 
-import static org.junit.jupiter.api.Assertions.*;
+import java.util.List;
+import java.util.Optional;
 
-@SpringBootTest
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.BDDMockito.given;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+@WebMvcTest({AuthController.class, ProductController.class})
+@Import({SecurityConfig.class, JwtUtil.class, ClientService.class})
 class ApplicationTests {
 
-	@Autowired
-	private PasswordEncoder passwordEncoder;
+    private static final String EMAIL = "cliente@example.com";
 
-	@Autowired
-	private JwtUtil jwtUtil;
+    @Autowired
+    private MockMvc mvc;
 
-	@Autowired
-	private AuthController authController;
+    @Autowired
+    private PasswordEncoder passwordEncoder;
 
-	@Test
-	void contextLoads() {
-		String generated = passwordEncoder.encode("1234");
-		assertTrue(passwordEncoder.matches("1234", generated));
+    @Autowired
+    private JwtUtil jwtUtil;
 
-		String token = jwtUtil.generateToken("lionel@messi.com");
-		assertNotNull(token);
-		assertTrue(jwtUtil.validateToken(token));
-		assertEquals("lionel@messi.com", jwtUtil.extractUsername(token));
-	}
+    @MockitoBean
+    private ClientRepository clientRepository;
 
-	@Test
-	void loginSuccessAndFailure() {
-		LoginRequestDTO validReq = new LoginRequestDTO();
-		validReq.setEmail("lionel@messi.com");
-		validReq.setPassword("1234");
+    @MockitoBean
+    private ProductService productService;
 
-		ResponseEntity<LoginResponseDTO> okResp = authController.login(validReq);
-		assertEquals(HttpStatus.OK, okResp.getStatusCode());
-		assertNotNull(okResp.getBody());
-		assertTrue(jwtUtil.validateToken(okResp.getBody().getToken()));
+    @BeforeEach
+    void setUpClient() {
+        Client client = new Client();
+        client.setEmail(EMAIL);
+        client.setPassword(passwordEncoder.encode("test-password"));
+        given(clientRepository.getByEmail(EMAIL)).willReturn(Optional.of(client));
+    }
 
-		LoginRequestDTO invalidReq = new LoginRequestDTO();
-		invalidReq.setEmail("lionel@messi.com");
-		invalidReq.setPassword("wrong");
+    @Test
+    void loginReturnsTokenForProtectedEndpoint() throws Exception {
+        String response = mvc.perform(post("/auth/login")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"email":"cliente@example.com","password":"test-password"}
+                                """))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.token").isString())
+                .andReturn().getResponse().getContentAsString();
 
-		ResponseEntity<LoginResponseDTO> unauthResp = authController.login(invalidReq);
-		assertEquals(HttpStatus.UNAUTHORIZED, unauthResp.getStatusCode());
-	}
+        String token = JsonPath.read(response, "$.token");
+        assertTrue(jwtUtil.validateToken(token));
+        assertEquals(EMAIL, jwtUtil.extractUsername(token));
 
+        given(productService.getAll()).willReturn(List.of());
+        mvc.perform(get("/products").header(HttpHeaders.AUTHORIZATION, "Bearer " + token))
+                .andExpect(status().isOk())
+                .andExpect(content().json("[]"));
+    }
+
+    @Test
+    void loginRejectsIncorrectPassword() throws Exception {
+        mvc.perform(post("/auth/login")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"email":"cliente@example.com","password":"wrong"}
+                                """))
+                .andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    void protectedEndpointRejectsMissingOrInvalidToken() throws Exception {
+        mvc.perform(get("/products"))
+                .andExpect(status().isUnauthorized());
+        mvc.perform(get("/products").header(HttpHeaders.AUTHORIZATION, "Bearer invalid"))
+                .andExpect(status().isUnauthorized());
+    }
 }
